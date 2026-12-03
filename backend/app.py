@@ -1,7 +1,7 @@
 
 import sqlite3
 import requests
-
+import math
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
@@ -454,6 +454,125 @@ def get_route():
         return jsonify({
             "error": "Unable to calculate walking route",
             "details": str(error)
+        }), 502
+
+
+
+# ==========================================
+# GPS-BASED ROUTING
+# ==========================================
+
+@app.route("/api/routes/gps", methods=["POST"])
+def calculate_gps_route():
+
+    data = request.get_json(silent=True) or {}
+
+    # --------------------------------------
+    # Validate GPS coordinates
+    # --------------------------------------
+
+    try:
+        latitude = float(data.get("latitude"))
+        longitude = float(data.get("longitude"))
+
+    except (TypeError, ValueError):
+        return jsonify({
+            "error": "Valid latitude and longitude are required."
+        }), 400
+
+    if not math.isfinite(latitude) or not math.isfinite(longitude):
+        return jsonify({
+            "error": "Coordinates must be finite numbers."
+        }), 400
+
+    if not -90 <= latitude <= 90:
+        return jsonify({
+            "error": "Invalid latitude."
+        }), 400
+
+    if not -180 <= longitude <= 180:
+        return jsonify({
+            "error": "Invalid longitude."
+        }), 400
+
+    # --------------------------------------
+    # Validate destination
+    # --------------------------------------
+
+    destination_id = data.get("to_id")
+
+    if not destination_id:
+        return jsonify({
+            "error": "Destination ID is required."
+        }), 400
+
+    connection = get_db()
+
+    try:
+
+        destination = connection.execute(
+            """
+            SELECT id, name, latitude, longitude
+            FROM locations
+            WHERE id = ?
+            """,
+            (destination_id,)
+        ).fetchone()
+
+    finally:
+        connection.close()
+
+    if destination is None:
+        return jsonify({
+            "error": "Destination not found."
+        }), 404
+
+    # --------------------------------------
+    # Build Valhalla request
+    # --------------------------------------
+
+    payload = {
+        "locations": [
+            {
+                "lat": latitude,
+                "lon": longitude,
+                "type": "break"
+            },
+            {
+                "lat": destination["latitude"],
+                "lon": destination["longitude"],
+                "type": "break"
+            }
+        ],
+        "costing": "pedestrian",
+        "units": "km",
+        "format": "json",
+        "directions_type": "instructions",
+        "language": "en"
+    }
+
+    # --------------------------------------
+    # Request pedestrian route from Valhalla
+    # --------------------------------------
+
+    try:
+
+        response = requests.post(
+            VALHALLA_URL,
+            json=payload,
+            timeout=20
+        )
+
+        response.raise_for_status()
+
+        return jsonify(response.json())
+
+    except requests.RequestException as error:
+
+        print("GPS route error:", error)
+
+        return jsonify({
+            "error": "Unable to calculate GPS route."
         }), 502
 
 

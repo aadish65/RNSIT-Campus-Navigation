@@ -2281,3 +2281,203 @@ footer {
     }
 
 }
+
+
+/* =====================================
+   TURN-BY-TURN DIRECTIONS
+===================================== */
+
+#turn-by-turn {
+    background: #ffffff;
+    color: #202124;
+    padding: 16px;
+    border-radius: 12px;
+    margin-top: 12px;
+    font-family: Arial, sans-serif;
+}
+
+.directions-header {
+    border-bottom: 1px solid #e5e7eb;
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+}
+
+.directions-header h3 {
+    font-size: 20px;
+    margin: 0 0 8px;
+}
+
+.directions-header p {
+    color: #5f6368;
+    font-size: 14px;
+    margin: 0;
+}
+
+.speak-directions {
+    background: #f1f3f4;
+    border: none;
+    border-radius: 20px;
+    padding: 10px 16px;
+    cursor: pointer;
+    font-size: 14px;
+    margin-bottom: 12px;
+}
+
+.speak-directions:hover {
+    background: #e2e5e8;
+}
+
+.directions-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.directions-step {
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.directions-step-button {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    width: 100%;
+    padding: 14px 8px;
+    border: none;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    color: inherit;
+}
+
+.directions-step-button:hover {
+    background: #f8f9fa;
+}
+
+.maneuver-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background: #e8f0fe;
+    color: #1a73e8;
+    font-size: 25px;
+    font-weight: bold;
+}
+
+.maneuver-content {
+    flex: 1;
+}
+
+.maneuver-instruction {
+    font-size: 15px;
+    font-weight: 500;
+    margin: 0 0 5px;
+    line-height: 1.4;
+}
+
+.maneuver-details {
+    font-size: 12px;
+    color: #70757a;
+    margin: 0;
+}
+
+
+/* =====================================
+   LIVE GPS NAVIGATION
+===================================== */
+
+.live-navigation-controls {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 12px 0;
+}
+
+.start-live-navigation {
+    background: #168a70;
+    color: white;
+    border: none;
+    border-radius: 24px;
+    padding: 12px 20px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.start-live-navigation:hover {
+    background: #11745e;
+}
+
+.stop-live-navigation {
+    background: #f1f3f4;
+    color: #333;
+    border: none;
+    border-radius: 24px;
+    padding: 12px 20px;
+    cursor: pointer;
+    font-size: 14px;
+}
+
+.live-navigation-status {
+    font-size: 13px;
+    color: #5f6368;
+    margin: 8px 0;
+}
+
+/* Current turn highlight */
+
+.directions-step.active-maneuver {
+    background: #e8f0fe;
+    border-left: 4px solid #1a73e8;
+}
+
+/* Current user location */
+
+.live-location-marker {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: #4285f4;
+    border: 4px solid white;
+    box-shadow: 0 0 0 5px rgba(66, 133, 244, 0.25);
+}
+
+
+.live-navigation-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 15px 0;
+}
+
+.start-live-navigation {
+    background: #168a70;
+    color: white;
+    border: none;
+    border-radius: 24px;
+    padding: 12px 20px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.start-live-navigation:hover {
+    background: #11745e;
+}
+
+.stop-live-navigation {
+    background: #f1f3f4;
+    color: #333;
+    border: none;
+    border-radius: 24px;
+    padding: 12px 20px;
+    cursor: pointer;
+}
+
+.live-navigation-status {
+    color: #687078;
+    font-size: 13px;
+    margin: 8px 0;
+}
