@@ -90,6 +90,17 @@ let mapIsReady = false;
 
 
 /* =====================================
+   MULTIPLE ROUTE MANAGEMENT
+===================================== */
+
+let availableRoutes = [];
+let selectedRouteIndex = 0;
+
+let currentRouteStart = null;
+let currentRouteDestination = null;
+
+
+/* =====================================
    LIVE NAVIGATION STATE
 ===================================== */
 
@@ -104,8 +115,22 @@ let currentRouteManeuvers = [];
 
 let announcedManeuvers = new Set();
 
-let offRouteCount = 0;
+// let offRouteCount = 0;
 let currentManeuverIndex = -1;
+
+
+/* =====================================
+   AUTOMATIC REROUTING STATE
+===================================== */
+
+let rerouteInProgress = false;
+let lastRerouteTime = 0;
+
+let offRouteCount = 0;
+
+const OFF_ROUTE_DISTANCE = 40;
+const OFF_ROUTE_CONFIRMATIONS = 3;
+const REROUTE_COOLDOWN = 15000;
 
 
 // ==========================================
@@ -154,6 +179,18 @@ function initializeMap() {
         minZoom: 14,
 
         maxZoom: 20
+
+    });
+
+    // TEMPORARY: Capture CSE entrance coordinates
+
+    campusMap.on("click", function (e) {
+
+        console.log(
+            "CSE Entrance Coordinates:",
+            e.lngLat.lng,
+            e.lngLat.lat
+        );
 
     });
 
@@ -700,145 +737,145 @@ function renderRouteDirections(
     container.appendChild(speakButton);
 
 
-    
-/* =====================================
-   GPS NAVIGATION CONTROLS
-===================================== */
 
-const liveControls = document.createElement("div");
+    /* =====================================
+       GPS NAVIGATION CONTROLS
+    ===================================== */
 
-liveControls.className = "live-navigation-controls";
+    const liveControls = document.createElement("div");
 
-// Button to request GPS permission
-const enableGPSButton = document.createElement("button");
+    liveControls.className = "live-navigation-controls";
 
-enableGPSButton.type = "button";
-enableGPSButton.className = "start-live-navigation";
-enableGPSButton.textContent = "📍 Enable GPS";
+    // Button to request GPS permission
+    const enableGPSButton = document.createElement("button");
 
-// Button to start guided navigation
-const startGPSButton = document.createElement("button");
+    enableGPSButton.type = "button";
+    enableGPSButton.className = "start-live-navigation";
+    enableGPSButton.textContent = "📍 Enable GPS";
 
-startGPSButton.type = "button";
-startGPSButton.className = "start-live-navigation";
-startGPSButton.textContent = "▶ Start GPS Navigation";
-startGPSButton.style.display = "none";
+    // Button to start guided navigation
+    const startGPSButton = document.createElement("button");
 
-// Stop navigation button
-const stopGPSButton = document.createElement("button");
-
-stopGPSButton.type = "button";
-stopGPSButton.className = "stop-live-navigation";
-stopGPSButton.textContent = "■ Stop Navigation";
-stopGPSButton.style.display = "none";
-
-// Status message
-const liveStatus = document.createElement("p");
-
-liveStatus.id = "live-navigation-status";
-liveStatus.className = "live-navigation-status";
-liveStatus.textContent =
-    "GPS navigation is optional. You can use directions without it.";
-
-
-// Request GPS permission
-enableGPSButton.addEventListener("click", function () {
-
-    if (!navigator.geolocation) {
-
-        liveStatus.textContent =
-            "Your browser does not support GPS location.";
-
-        return;
-    }
-
-    liveStatus.textContent =
-        "Requesting your location...";
-
-    navigator.geolocation.getCurrentPosition(
-
-        function (position) {
-
-            liveStatus.textContent =
-                "GPS enabled. You can now start guided navigation.";
-
-            enableGPSButton.style.display = "none";
-
-            startGPSButton.style.display = "inline-block";
-
-        },
-
-        function (error) {
-
-            if (error.code === 1) {
-
-                liveStatus.textContent =
-                    "Location permission denied. " +
-                    "You can still use the normal directions.";
-
-            } else {
-
-                liveStatus.textContent =
-                    "Unable to get GPS location. " +
-                    "Please try again.";
-
-            }
-
-        },
-
-        {
-            enableHighAccuracy: true,
-            timeout: 15000,
-            maximumAge: 0
-        }
-
-    );
-
-});
-
-
-// Start guided navigation
-startGPSButton.addEventListener("click", async function () {
-
-    await startLiveNavigation();
-
-    if (liveNavigationActive) {
-
-        startGPSButton.style.display = "none";
-        enableGPSButton.style.display = "none";
-
-        stopGPSButton.style.display = "inline-block";
-
-    }
-
-});
-
-
-// Stop guided navigation
-stopGPSButton.addEventListener("click", function () {
-
-    stopLiveNavigation();
-
-    stopGPSButton.style.display = "none";
-
-    enableGPSButton.style.display = "inline-block";
-
+    startGPSButton.type = "button";
+    startGPSButton.className = "start-live-navigation";
+    startGPSButton.textContent = "▶ Start GPS Navigation";
     startGPSButton.style.display = "none";
 
-});
+    // Stop navigation button
+    const stopGPSButton = document.createElement("button");
+
+    stopGPSButton.type = "button";
+    stopGPSButton.className = "stop-live-navigation";
+    stopGPSButton.textContent = "■ Stop Navigation";
+    stopGPSButton.style.display = "none";
+
+    // Status message
+    const liveStatus = document.createElement("p");
+
+    liveStatus.id = "live-navigation-status";
+    liveStatus.className = "live-navigation-status";
+    liveStatus.textContent =
+        "GPS navigation is optional. You can use directions without it.";
 
 
-// Add controls to directions container
-liveControls.append(
-    enableGPSButton,
-    startGPSButton,
-    stopGPSButton
-);
+    // Request GPS permission
+    enableGPSButton.addEventListener("click", function () {
 
-container.append(
-    liveControls,
-    liveStatus
-);
+        if (!navigator.geolocation) {
+
+            liveStatus.textContent =
+                "Your browser does not support GPS location.";
+
+            return;
+        }
+
+        liveStatus.textContent =
+            "Requesting your location...";
+
+        navigator.geolocation.getCurrentPosition(
+
+            function (position) {
+
+                liveStatus.textContent =
+                    "GPS enabled. You can now start guided navigation.";
+
+                enableGPSButton.style.display = "none";
+
+                startGPSButton.style.display = "inline-block";
+
+            },
+
+            function (error) {
+
+                if (error.code === 1) {
+
+                    liveStatus.textContent =
+                        "Location permission denied. " +
+                        "You can still use the normal directions.";
+
+                } else {
+
+                    liveStatus.textContent =
+                        "Unable to get GPS location. " +
+                        "Please try again.";
+
+                }
+
+            },
+
+            {
+                enableHighAccuracy: true,
+                timeout: 15000,
+                maximumAge: 0
+            }
+
+        );
+
+    });
+
+
+    // Start guided navigation
+    startGPSButton.addEventListener("click", async function () {
+
+        await startLiveNavigation();
+
+        if (liveNavigationActive) {
+
+            startGPSButton.style.display = "none";
+            enableGPSButton.style.display = "none";
+
+            stopGPSButton.style.display = "inline-block";
+
+        }
+
+    });
+
+
+    // Stop guided navigation
+    stopGPSButton.addEventListener("click", function () {
+
+        stopLiveNavigation();
+
+        stopGPSButton.style.display = "none";
+
+        enableGPSButton.style.display = "inline-block";
+
+        startGPSButton.style.display = "none";
+
+    });
+
+
+    // Add controls to directions container
+    liveControls.append(
+        enableGPSButton,
+        startGPSButton,
+        stopGPSButton
+    );
+
+    container.append(
+        liveControls,
+        liveStatus
+    );
 
 
 
@@ -1033,34 +1070,338 @@ container.append(
 }
 
 
+/* ==========================================
+   DRAW SELECTED ROUTE ON MAP
+========================================== */
 
+function drawSelectedRoute(route) {
+
+    if (!route || !route.trip) {
+        throw new Error("Selected route is unavailable.");
+    }
+
+    const trip = route.trip;
+
+    if (!trip.legs || !trip.legs.length) {
+        throw new Error("Route has no walking directions.");
+    }
+
+    const leg = trip.legs[0];
+
+    if (!leg.shape) {
+        throw new Error("Route geometry is missing.");
+    }
+
+    const coordinates = decodePolyline6(leg.shape);
+
+    if (coordinates.length < 2) {
+        throw new Error("Invalid route coordinates.");
+    }
+
+    // Save selected route information
+    currentRouteCoordinates = coordinates;
+    currentRouteLeg = leg;
+    currentRouteManeuvers = leg.maneuvers || [];
+
+    announcedManeuvers.clear();
+    currentManeuverIndex = -1;
+    offRouteCount = 0;
+
+    // Remove previous route layers
+    if (campusMap.getLayer("campus-route-line")) {
+        campusMap.removeLayer("campus-route-line");
+    }
+
+    if (campusMap.getLayer("campus-route-casing")) {
+        campusMap.removeLayer("campus-route-casing");
+    }
+
+    if (campusMap.getSource("campus-route")) {
+        campusMap.removeSource("campus-route");
+    }
+
+    // Add selected route GeoJSON
+    campusMap.addSource("campus-route", {
+        type: "geojson",
+        data: {
+            type: "Feature",
+            properties: {
+                routeId: route.id
+            },
+            geometry: {
+                type: "LineString",
+                coordinates: coordinates
+            }
+        }
+    });
+
+    // Route border
+    campusMap.addLayer({
+        id: "campus-route-casing",
+        type: "line",
+        source: "campus-route",
+        layout: {
+            "line-cap": "round",
+            "line-join": "round"
+        },
+        paint: {
+            "line-color": "#FFFFFF",
+            "line-width": 10,
+            "line-opacity": 0.85
+        }
+    });
+
+    // Main route
+    campusMap.addLayer({
+        id: "campus-route-line",
+        type: "line",
+        source: "campus-route",
+        layout: {
+            "line-cap": "round",
+            "line-join": "round"
+        },
+        paint: {
+            "line-color": "#49B5F5",
+            "line-width": 6,
+            "line-opacity": 1
+        }
+    });
+
+    // Update start marker
+    if (routeStartMarker) {
+        routeStartMarker.remove();
+    }
+
+    routeStartMarker = new maplibregl.Marker({
+        color: "#39B68A"
+    })
+        .setLngLat(currentRouteStart.coordinates)
+        .addTo(campusMap);
+
+    // Update destination marker
+    if (routeEndMarker) {
+        routeEndMarker.remove();
+    }
+
+    routeEndMarker = new maplibregl.Marker({
+        color: "#E45C68"
+    })
+        .setLngLat(currentRouteDestination.coordinates)
+        .addTo(campusMap);
+
+    // Fit map around selected route
+    const bounds = new maplibregl.LngLatBounds();
+
+    coordinates.forEach(point => bounds.extend(point));
+
+    campusMap.fitBounds(bounds, {
+        padding: 90,
+        maxZoom: 19,
+        duration: 900
+    });
+
+    // Update directions for selected route
+    renderRouteDirections(
+        leg,
+        trip,
+        currentRouteStart,
+        currentRouteDestination,
+        coordinates
+    );
+
+    // Update summary
+    const summary = trip.summary || leg.summary || {};
+
+
+    const distanceElement = document.getElementById(
+        "directionsDistance"
+    );
+
+    const durationElement = document.getElementById(
+        "directionsDuration"
+    );
+
+    const stepCountElement = document.getElementById(
+        "directionsStepCount"
+    );
+
+    if (distanceElement) {
+        distanceElement.textContent =
+            formatRouteDistance(summary.length);
+    }
+
+    if (durationElement) {
+        durationElement.textContent =
+            formatRouteDuration(summary.time);
+    }
+
+    if (stepCountElement) {
+        stepCountElement.textContent =
+            currentRouteManeuvers.length;
+    }
+
+    const fromToElement = document.getElementById(
+        "directionsFromTo"
+    );
+
+    if (fromToElement) {
+        fromToElement.textContent =
+            `${currentRouteStart.name} → ${currentRouteDestination.name}`;
+    }
+
+
+    const distanceText = formatRouteDistance(
+        summary.length
+    );
+
+    const durationText = formatRouteDuration(
+        summary.time
+    );
+
+    routeStatus.textContent =
+        `${route.label}: ${distanceText} | ETA: ${durationText}`;
+
+    console.log("Selected route:", route.id);
+    console.log("Route distance:", summary.length);
+    console.log("Route duration:", summary.time);
+}
+
+
+/* ==========================================
+   RENDER ROUTE ALTERNATIVES
+========================================== */
+
+function renderRouteOptions() {
+
+    let panel = document.getElementById(
+        "route-options"
+    );
+
+    if (!panel) {
+
+        panel = document.createElement("div");
+
+        panel.id = "route-options";
+
+        panel.className = "route-options";
+
+        directionsPanel.insertBefore(
+            panel,
+            directionsPanel.firstChild
+        );
+    }
+
+    panel.replaceChildren();
+
+    const heading = document.createElement("h3");
+
+    heading.textContent = "Choose your walking route";
+
+    panel.appendChild(heading);
+
+    const description = document.createElement("p");
+
+    description.textContent =
+        "Compare available routes by distance and estimated time.";
+
+    panel.appendChild(description);
+
+    availableRoutes.forEach((route, index) => {
+
+        const button = document.createElement("button");
+
+        button.type = "button";
+
+        button.className = "route-option-card";
+
+        button.setAttribute(
+            "aria-pressed",
+            String(index === selectedRouteIndex)
+        );
+
+        if (index === selectedRouteIndex) {
+            button.classList.add("selected-route");
+        }
+
+        const summary =
+            route.trip.summary ||
+            route.trip.legs[0].summary ||
+            {};
+
+        const distance = document.createElement("strong");
+
+        distance.textContent = formatRouteDistance(
+            summary.length ?? route.distance_km
+        );
+
+        const duration = document.createElement("span");
+
+        duration.textContent =
+            "ETA: " +
+            formatRouteDuration(
+                summary.time ?? route.duration_seconds
+            );
+
+        const label = document.createElement("span");
+
+        label.textContent = route.label;
+
+        const content = document.createElement("div");
+
+        content.className = "route-option-details";
+
+        content.append(label, distance, duration);
+
+        button.appendChild(content);
+
+        button.addEventListener("click", () => {
+
+            if (selectedRouteIndex === index) {
+                return;
+            }
+
+            selectedRouteIndex = index;
+
+            renderRouteOptions();
+
+            drawSelectedRoute(route);
+
+        });
+
+        panel.appendChild(button);
+
+    });
+
+}
+
+/* ==========================================
+   FIND ROUTE - MULTIPLE ROUTE SUPPORT
+========================================== */
 
 async function showCampusRoute() {
 
     const start = facilities.find(
-        f => f.id === routeFrom.value
+        facility => facility.id === routeFrom.value
     );
 
     const destination = facilities.find(
-        f => f.id === routeTo.value
+        facility => facility.id === routeTo.value
     );
 
-    // Validate selections
+    // Validate locations
     if (!start || !destination) {
+
         routeStatus.textContent =
             "Please select both locations.";
-        return;
-    }
 
-    if (!start.coordinates || !destination.coordinates) {
-        routeStatus.textContent =
-            "Location coordinates are missing.";
         return;
     }
 
     if (start.id === destination.id) {
+
         routeStatus.textContent =
-            "Starting point and destination must be different.";
+            "Starting point and destination must differ.";
+
         return;
     }
 
@@ -1068,22 +1409,21 @@ async function showCampusRoute() {
         start.coordinates[0] === destination.coordinates[0] &&
         start.coordinates[1] === destination.coordinates[1]
     ) {
+
         routeStatus.textContent =
             "Both locations have the same coordinates.";
+
         return;
     }
 
     findRouteButton.disabled = true;
+
     directionsPanel.hidden = true;
 
     routeStatus.textContent =
-        "Calculating walking directions...";
+        "Finding available walking routes...";
 
     try {
-
-        // =================================
-        // 1. REQUEST ROUTE FROM FLASK
-        // =================================
 
         const response = await fetch(
             `${API_BASE}/routes`,
@@ -1104,214 +1444,88 @@ async function showCampusRoute() {
         const data = await response.json();
 
         if (!response.ok) {
+
             throw new Error(
                 data.error || "Route calculation failed."
             );
         }
 
-        // =================================
-        // 2. EXTRACT VALHALLA RESPONSE
-        // =================================
+        // Backend returns an array of route objects
+        if (
+            !Array.isArray(data.routes) ||
+            data.routes.length === 0
+        ) {
 
-        const trip = data.trip;
-
-        if (!trip || !trip.legs || !trip.legs.length) {
             throw new Error(
-                data.status_message ||
-                "No walking route found."
+                "No walking routes were found."
             );
         }
 
-        const leg = trip.legs[0];
+        // Validate route geometry
+        availableRoutes = data.routes.filter(route => {
 
-        if (!leg.shape) {
-            throw new Error("Route geometry is missing.");
-        }
+            return (
+                route.trip &&
+                route.trip.legs &&
+                route.trip.legs.length > 0 &&
+                route.trip.legs[0].shape
+            );
 
-        // =================================
-        // 3. DECODE POLYLINE
-        // =================================
-
-        const routeCoordinates =
-            decodePolyline6(leg.shape);
-
-        currentRouteCoordinates = routeCoordinates;
-        currentRouteLeg = leg;
-        currentRouteManeuvers = leg.maneuvers || [];
-
-        announcedManeuvers.clear();
-
-        currentManeuverIndex = -1;
-        offRouteCount = 0;
-
-        if (routeCoordinates.length < 2) {
-            throw new Error("Invalid route geometry.");
-        }
-
-        // =================================
-        // 4. CREATE GEOJSON
-        // =================================
-
-        const routeGeoJSON = {
-            type: "Feature",
-            properties: {
-                name: "RNSIT Walking Route"
-            },
-            geometry: {
-                type: "LineString",
-                coordinates: routeCoordinates
-            }
-        };
-
-        // =================================
-        // 5. REMOVE PREVIOUS ROUTE
-        // =================================
-
-        if (campusMap.getLayer("campus-route-line")) {
-            campusMap.removeLayer("campus-route-line");
-        }
-
-        if (campusMap.getLayer("campus-route-casing")) {
-            campusMap.removeLayer("campus-route-casing");
-        }
-
-        if (campusMap.getSource("campus-route")) {
-            campusMap.removeSource("campus-route");
-        }
-
-        // =================================
-        // 6. ADD ROUTE SOURCE
-        // =================================
-
-        campusMap.addSource("campus-route", {
-            type: "geojson",
-            data: routeGeoJSON
         });
 
-        // Outer route line
-        campusMap.addLayer({
-            id: "campus-route-casing",
-            type: "line",
-            source: "campus-route",
+        if (availableRoutes.length === 0) {
 
-            layout: {
-                "line-cap": "round",
-                "line-join": "round"
-            },
-
-            paint: {
-                "line-color": "#FFFFFF",
-                "line-width": 10,
-                "line-opacity": 0.85
-            }
-        });
-
-        // Main route line
-        campusMap.addLayer({
-            id: "campus-route-line",
-            type: "line",
-            source: "campus-route",
-
-            layout: {
-                "line-cap": "round",
-                "line-join": "round"
-            },
-
-            paint: {
-                "line-color": "#49B5F5",
-                "line-width": 6,
-                "line-opacity": 1
-            }
-        });
-
-        // =================================
-        // 7. START MARKER
-        // =================================
-
-        if (routeStartMarker) {
-            routeStartMarker.remove();
+            throw new Error(
+                "No valid route geometry was returned."
+            );
         }
 
-        routeStartMarker = new maplibregl.Marker({
-            color: "#39B68A"
-        })
-            .setLngLat(start.coordinates)
-            .addTo(campusMap);
+        // Save route endpoints
+        currentRouteStart = start;
 
-        // =================================
-        // 8. DESTINATION MARKER
-        // =================================
+        currentRouteDestination = destination;
 
-        if (routeEndMarker) {
-            routeEndMarker.remove();
-        }
+        // Reset route selection
+        selectedRouteIndex = 0;
 
-        routeEndMarker = new maplibregl.Marker({
-            color: "#91AFC5"
-        })
-            .setLngLat(destination.coordinates)
-            .addTo(campusMap);
+        // Display route choices
+        directionsPanel.hidden = false;
 
-        // =================================
-        // 9. FIT MAP TO ROUTE
-        // =================================
+        renderRouteOptions();
 
-        const bounds = new maplibregl.LngLatBounds();
-
-        routeCoordinates.forEach(point => {
-            bounds.extend(point);
-        });
-
-        campusMap.fitBounds(bounds, {
-            padding: 100,
-            maxZoom: 19,
-            duration: 1200
-        });
-
-        // =================================
-        // 10. ROUTE DISTANCE AND DURATION
-        // =================================
-
-        const summary = trip.summary || leg.summary || {};
-
-        const distanceKm = summary.length;
-        const durationSeconds = summary.time;
-
-        const distanceText = formatRouteDistance(distanceKm);
-
-        const durationText = formatRouteDuration(durationSeconds);
-
-        routeStatus.textContent =
-            `Walking route: ${start.name} → ${destination.name} | ` +
-            `${distanceText} | Approximately ${durationText}.`;
-
-        // =================================
-        // 11. TURN-BY-TURN DIRECTIONS
-        // =================================
-
-        renderRouteDirections(
-            leg,
-            trip,
-            start,
-            destination
+        // Draw recommended route initially
+        drawSelectedRoute(
+            availableRoutes[selectedRouteIndex]
         );
 
-        console.log("Route successfully drawn.");
+        console.log(
+            "Available routes:",
+            availableRoutes.length
+        );
+
+        console.log(
+            "Route alternatives:",
+            availableRoutes
+        );
 
     } catch (error) {
 
         console.error("Route error:", error);
 
         routeStatus.textContent =
-            "Unable to display walking route: " +
+            "Unable to calculate route: " +
             error.message;
+
+        directionsPanel.hidden = true;
 
     } finally {
 
         findRouteButton.disabled = false;
 
     }
+
 }
+
 
 
 // ==========================================
@@ -1462,6 +1676,7 @@ function createUserLocationMarker() {
    UPDATE GPS LOCATION
 ===================================== */
 
+
 function handleLivePosition(position) {
 
     if (!liveNavigationActive) {
@@ -1476,7 +1691,14 @@ function handleLivePosition(position) {
         latitude
     ];
 
-    // Update live location marker
+    const accuracy = position.coords.accuracy;
+
+    // Ignore very inaccurate GPS readings
+    if (accuracy > 35) {
+        return;
+    }
+
+    // Update current location marker
     if (userLocationMarker) {
 
         userLocationMarker.setLngLat(
@@ -1489,37 +1711,33 @@ function handleLivePosition(position) {
 
     }
 
-    // Find nearest point on the route
+    // Find nearest point on current route
     const nearest = findNearestRoutePoint(
         userCoordinates
     );
 
-    // Find the next maneuver
-    const nextManeuver = currentRouteManeuvers.find(
-        maneuver =>
-            Number(maneuver.begin_shape_index) >=
-            nearest.index
-    );
-
-    // =====================================
+    // =================================
     // OFF-ROUTE DETECTION
-    // =====================================
+    // =================================
 
-    if (nearest.distance > 40) {
+    if (nearest.distance > OFF_ROUTE_DISTANCE) {
 
         offRouteCount++;
 
-        if (offRouteCount >= 3) {
+        const navStatus = document.getElementById(
+            "live-navigation-status"
+        );
 
-            const navStatus = document.getElementById(
-                "live-navigation-status"
-            );
+        if (offRouteCount >= OFF_ROUTE_CONFIRMATIONS) {
 
             if (navStatus) {
                 navStatus.textContent =
-                    "You appear to be off route. " +
-                    "Please return to the highlighted path.";
+                    "You are off route. Recalculating...";
             }
+
+            recalculateGPSRoute(position);
+
+            return;
 
         }
 
@@ -1529,20 +1747,25 @@ function handleLivePosition(position) {
 
     }
 
-    // =====================================
-    // UPDATE CURRENT MANEUVER
-    // =====================================
+    // =================================
+    // NEXT MANEUVER
+    // =================================
+
+    const nextManeuver =
+        currentRouteManeuvers.find(
+            maneuver =>
+                Number(maneuver.begin_shape_index) >=
+                nearest.index
+        );
 
     if (nextManeuver) {
 
         const maneuverIndex =
-            currentRouteManeuvers.indexOf(
-                nextManeuver
-            );
+            currentRouteManeuvers.indexOf(nextManeuver);
 
         currentManeuverIndex = maneuverIndex;
 
-        // Highlight current direction
+        // Highlight current instruction
         document.querySelectorAll(
             ".directions-step"
         ).forEach((step, index) => {
@@ -1554,7 +1777,6 @@ function handleLivePosition(position) {
 
         });
 
-        // Get maneuver coordinate
         const maneuverPoint =
             currentRouteCoordinates[
             Number(nextManeuver.begin_shape_index)
@@ -1568,27 +1790,22 @@ function handleLivePosition(position) {
                     maneuverPoint
                 );
 
-            // Announce once when within 30 metres
+            // Announce once when approaching a turn
             if (
                 distanceToManeuver <= 30 &&
                 !announcedManeuvers.has(maneuverIndex)
             ) {
 
                 const instruction =
+                    nextManeuver.verbal_transition_alert_instruction ||
                     nextManeuver.verbal_pre_transition_instruction ||
                     nextManeuver.instruction;
 
                 if (instruction) {
-
-                    speakNavigationInstruction(
-                        instruction
-                    );
-
+                    speakNavigationInstruction(instruction);
                 }
 
-                announcedManeuvers.add(
-                    maneuverIndex
-                );
+                announcedManeuvers.add(maneuverIndex);
 
             }
 
@@ -1596,14 +1813,18 @@ function handleLivePosition(position) {
 
     }
 
-    // =====================================
+    // =================================
     // ARRIVAL DETECTION
-    // =====================================
+    // =================================
 
     const destination =
         currentRouteCoordinates[
         currentRouteCoordinates.length - 1
         ];
+
+    if (!destination) {
+        return;
+    }
 
     const distanceToDestination =
         getDistanceMeters(
@@ -1613,12 +1834,7 @@ function handleLivePosition(position) {
 
     if (distanceToDestination <= 15) {
 
-        liveNavigationActive = false;
-
-        if (gpsWatchId !== null) {
-            navigator.geolocation.clearWatch(gpsWatchId);
-            gpsWatchId = null;
-        }
+        stopLiveNavigation();
 
         const navStatus = document.getElementById(
             "live-navigation-status"
@@ -1635,19 +1851,8 @@ function handleLivePosition(position) {
 
     }
 
-
-    if (navStatus) {
-        navStatus.textContent =
-            "You have arrived at your destination.";
-    }
-
-    speakNavigationInstruction(
-        "You have arrived at your destination."
-    );
-
-    stopLiveNavigation();
-
 }
+
 
 
 /* =====================================
@@ -1971,6 +2176,204 @@ function stopLiveNavigation() {
     if (navStatus) {
         navStatus.textContent =
             "Live navigation stopped.";
+    }
+
+}
+
+
+/* =====================================
+   AUTOMATIC GPS REROUTING
+===================================== */
+
+async function recalculateGPSRoute(position) {
+
+    if (!liveNavigationActive || rerouteInProgress) {
+        return;
+    }
+
+    // Prevent repeated API requests
+    const now = Date.now();
+
+    if (now - lastRerouteTime < REROUTE_COOLDOWN) {
+        return;
+    }
+
+    const destinationId = routeTo.value;
+
+    if (!destinationId) {
+        console.error("Destination not selected.");
+        return;
+    }
+
+    const latitude = position.coords.latitude;
+    const longitude = position.coords.longitude;
+
+    const navStatus = document.getElementById(
+        "live-navigation-status"
+    );
+
+    rerouteInProgress = true;
+    lastRerouteTime = now;
+
+    if (navStatus) {
+        navStatus.textContent = "Recalculating route...";
+    }
+
+    try {
+
+        const response = await fetch(
+            "/api/routes/gps",
+            {
+                method: "POST",
+
+                headers: {
+                    "Content-Type": "application/json"
+                },
+
+                body: JSON.stringify({
+                    latitude: latitude,
+                    longitude: longitude,
+                    to_id: destinationId
+                })
+            }
+        );
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                result.error || "Route recalculation failed."
+            );
+        }
+
+        if (
+            !result.trip ||
+            result.trip.status !== 0 ||
+            !result.trip.legs ||
+            !result.trip.legs.length
+        ) {
+            throw new Error("No alternative route found.");
+        }
+
+        const newTrip = result.trip;
+        const newLeg = newTrip.legs[0];
+
+        const newCoordinates = decodePolyline6(
+            newLeg.shape
+        );
+
+        if (!newCoordinates || newCoordinates.length < 2) {
+            throw new Error("Invalid route geometry.");
+        }
+
+        // Save the new route
+        currentRouteCoordinates = newCoordinates;
+        currentRouteLeg = newLeg;
+        currentRouteManeuvers = newLeg.maneuvers || [];
+
+        // Reset tracking for the new route
+        announcedManeuvers.clear();
+        offRouteCount = 0;
+        currentManeuverIndex = -1;
+
+        // Update map route
+        const routeSource = campusMap.getSource(
+            "campus-route"
+        );
+
+        if (routeSource) {
+
+            routeSource.setData({
+                type: "Feature",
+
+                properties: {},
+
+                geometry: {
+                    type: "LineString",
+                    coordinates: newCoordinates
+                }
+            });
+
+        }
+
+        // Refresh directions
+        const destination = facilities.find(
+            facility => facility.id === destinationId
+        );
+
+        if (destination) {
+
+            const gpsStart = {
+                id: "gps-start",
+                name: "Your current location",
+                coordinates: [
+                    longitude,
+                    latitude
+                ]
+            };
+
+            renderRouteDirections(
+                newLeg,
+                newTrip,
+                gpsStart,
+                destination,
+                newCoordinates
+            );
+
+            // Keep GPS navigation controls in active state
+            const gpsButtons = document.querySelectorAll(
+                ".live-navigation-controls button"
+            );
+
+            gpsButtons.forEach(button => {
+
+                if (button.textContent.includes("Enable GPS")) {
+                    button.style.display = "none";
+                }
+
+                if (button.textContent.includes("Start GPS Navigation")) {
+                    button.style.display = "none";
+                }
+
+                if (button.textContent.includes("Stop Navigation")) {
+                    button.style.display = "inline-block";
+                }
+
+            });
+
+        }
+
+        // Update live GPS marker
+        if (userLocationMarker) {
+            userLocationMarker.setLngLat([
+                longitude,
+                latitude
+            ]);
+        }
+
+        if (navStatus) {
+            navStatus.textContent =
+                "New route calculated. Continue walking.";
+        }
+
+        speakNavigationInstruction(
+            "Route updated. Continue along the new directions."
+        );
+
+    } catch (error) {
+
+        console.error("Rerouting error:", error);
+
+        if (navStatus) {
+            navStatus.textContent =
+                "Unable to recalculate route. " +
+                "Please follow the existing directions.";
+        }
+
+    } finally {
+
+        rerouteInProgress = false;
+
     }
 
 }

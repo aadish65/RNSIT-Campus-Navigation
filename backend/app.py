@@ -1,4 +1,4 @@
-
+import json
 import sqlite3
 import requests
 import math
@@ -30,7 +30,7 @@ LOCATIONS = [
         "name": "CSE Department",
         "category": "Department",
         "description": "Computer Science and Engineering",
-        "coordinates": [77.51792319271713, 12.901982967309449]
+        "coordinates": [77.51797021036487, 12.901984870016292]
     },
     {
         "id": "ece",
@@ -374,9 +374,127 @@ def get_categories():
     })
 
 
-# =====================================
-# 10. WALKING NAVIGATION API
-# =====================================
+# ==========================================
+# WALKING ROUTING - MAIN + ALTERNATIVE ROUTES
+# ==========================================
+
+def request_walking_routes(start_lat, start_lon,
+                           destination_lat, destination_lon):
+
+    payload = {
+        "locations": [
+            {
+                "lat": start_lat,
+                "lon": start_lon,
+                "type": "break"
+            },
+            {
+                "lat": destination_lat,
+                "lon": destination_lon,
+                "type": "break"
+            }
+        ],
+        "costing": "pedestrian",
+        "costing_options": {
+            "pedestrian": {
+                "walking_speed": 5.1
+            }
+        },
+        "units": "kilometers",
+        "format": "json",
+        "directions_type": "instructions",
+        "language": "en",
+        "alternates": 2
+    }
+
+    try:
+        response = requests.post(
+            VALHALLA_URL,
+            json=payload,
+            timeout=25
+        )
+
+        response.raise_for_status()
+
+        result = response.json()
+
+        main_trip = result.get("trip")
+
+        if not main_trip:
+            raise ValueError(
+                result.get(
+                    "status_message",
+                    "Valhalla returned no route."
+                )
+            )
+
+        # Extract alternative trips.
+        alternative_trips = []
+
+        for alternative in result.get("alternates", []):
+
+            if isinstance(alternative, dict):
+
+                alternative_trip = alternative.get(
+                    "trip",
+                    alternative
+                )
+
+                if (
+                    isinstance(alternative_trip, dict)
+                    and alternative_trip.get("legs")
+                    and alternative_trip.get("status", 0) == 0
+                ):
+                    alternative_trips.append(alternative_trip)
+
+        # Keep the original response structure available
+        # while providing a convenient routes array.
+
+        all_trips = [main_trip] + alternative_trips
+
+        routes = []
+
+        for index, trip in enumerate(all_trips):
+
+            summary = trip.get("summary", {})
+
+            routes.append({
+                "id": f"route-{index + 1}",
+                "label": (
+                    "Recommended"
+                    if index == 0
+                    else f"Alternative {index}"
+                ),
+                "distance_km": summary.get("length", 0),
+                "duration_seconds": summary.get("time", 0),
+                "trip": trip
+            })
+
+        return {
+            "trip": main_trip,
+            "alternates": alternative_trips,
+            "routes": routes,
+            "route_count": len(routes)
+        }
+
+    except requests.RequestException as error:
+
+        print("Valhalla API error:", error)
+
+        raise RuntimeError(
+            "Unable to connect to the routing service."
+        )
+
+    except (ValueError, TypeError) as error:
+
+        print("Route processing error:", error)
+
+        raise RuntimeError(str(error))
+
+
+# ==========================================
+# 10A. NORMAL CAMPUS ROUTING
+# ==========================================
 
 @app.route("/api/routes", methods=["POST"])
 def get_route():
@@ -387,79 +505,60 @@ def get_route():
     destination_id = data.get("to_id")
 
     if not start_id or not destination_id:
+
         return jsonify({
-            "error": "Both from_id and to_id are required"
+            "error": "Both from_id and to_id are required."
+        }), 400
+
+    if start_id == destination_id:
+
+        return jsonify({
+            "error": "Starting point and destination must differ."
         }), 400
 
     connection = get_db()
 
-    start = connection.execute(
-        "SELECT * FROM locations WHERE id = ?",
-        (start_id,)
-    ).fetchone()
+    try:
 
-    destination = connection.execute(
-        "SELECT * FROM locations WHERE id = ?",
-        (destination_id,)
-    ).fetchone()
+        start = connection.execute(
+            "SELECT * FROM locations WHERE id = ?",
+            (start_id,)
+        ).fetchone()
 
-    connection.close()
+        destination = connection.execute(
+            "SELECT * FROM locations WHERE id = ?",
+            (destination_id,)
+        ).fetchone()
+
+    finally:
+        connection.close()
 
     if start is None or destination is None:
+
         return jsonify({
-            "error": "Invalid starting point or destination"
+            "error": "Location not found."
         }), 404
-
-    if start_id == destination_id:
-        return jsonify({
-            "error": "Starting point and destination must be different"
-        }), 400
-
-    payload = {
-        "locations": [
-            {
-                "lat": start["latitude"],
-                "lon": start["longitude"],
-                "type": "break",
-                "name": start["name"]
-            },
-            {
-                "lat": destination["latitude"],
-                "lon": destination["longitude"],
-                "type": "break",
-                "name": destination["name"]
-            }
-        ],
-        "costing": "pedestrian",
-        "units": "km",
-        "format": "json",
-        "directions_type": "instructions",
-        "language": "en"
-    }
 
     try:
 
-        response = requests.post(
-            VALHALLA_URL,
-            json=payload,
-            timeout=20
+        result = request_walking_routes(
+            start["latitude"],
+            start["longitude"],
+            destination["latitude"],
+            destination["longitude"]
         )
 
-        response.raise_for_status()
+        return jsonify(result)
 
-        return jsonify(response.json())
-
-    except requests.RequestException as error:
+    except RuntimeError as error:
 
         return jsonify({
-            "error": "Unable to calculate walking route",
-            "details": str(error)
+            "error": str(error)
         }), 502
 
 
-
 # ==========================================
-# GPS-BASED ROUTING
+# 10B. GPS-BASED CAMPUS ROUTING
 # ==========================================
 
 @app.route("/api/routes/gps", methods=["POST"])
@@ -467,41 +566,39 @@ def calculate_gps_route():
 
     data = request.get_json(silent=True) or {}
 
-    # --------------------------------------
-    # Validate GPS coordinates
-    # --------------------------------------
-
     try:
+
         latitude = float(data.get("latitude"))
         longitude = float(data.get("longitude"))
 
     except (TypeError, ValueError):
+
         return jsonify({
-            "error": "Valid latitude and longitude are required."
+            "error": "Valid GPS coordinates are required."
         }), 400
 
     if not math.isfinite(latitude) or not math.isfinite(longitude):
+
         return jsonify({
-            "error": "Coordinates must be finite numbers."
+            "error": "Coordinates must be finite."
         }), 400
 
     if not -90 <= latitude <= 90:
+
         return jsonify({
             "error": "Invalid latitude."
         }), 400
 
     if not -180 <= longitude <= 180:
+
         return jsonify({
             "error": "Invalid longitude."
         }), 400
 
-    # --------------------------------------
-    # Validate destination
-    # --------------------------------------
-
     destination_id = data.get("to_id")
 
     if not destination_id:
+
         return jsonify({
             "error": "Destination ID is required."
         }), 400
@@ -523,57 +620,39 @@ def calculate_gps_route():
         connection.close()
 
     if destination is None:
+
         return jsonify({
             "error": "Destination not found."
         }), 404
 
-    # --------------------------------------
-    # Build Valhalla request
-    # --------------------------------------
-
-    payload = {
-        "locations": [
-            {
-                "lat": latitude,
-                "lon": longitude,
-                "type": "break"
-            },
-            {
-                "lat": destination["latitude"],
-                "lon": destination["longitude"],
-                "type": "break"
-            }
-        ],
-        "costing": "pedestrian",
-        "units": "km",
-        "format": "json",
-        "directions_type": "instructions",
-        "language": "en"
-    }
-
-    # --------------------------------------
-    # Request pedestrian route from Valhalla
-    # --------------------------------------
-
     try:
 
-        response = requests.post(
-            VALHALLA_URL,
-            json=payload,
-            timeout=20
+        result = request_walking_routes(
+            latitude,
+            longitude,
+            destination["latitude"],
+            destination["longitude"]
         )
 
-        response.raise_for_status()
+        result["origin"] = {
+            "latitude": latitude,
+            "longitude": longitude,
+            "name": "Your current location"
+        }
 
-        return jsonify(response.json())
+        result["destination"] = {
+            "id": destination["id"],
+            "name": destination["name"]
+        }
 
-    except requests.RequestException as error:
+        return jsonify(result)
 
-        print("GPS route error:", error)
+    except RuntimeError as error:
 
         return jsonify({
-            "error": "Unable to calculate GPS route."
+            "error": str(error)
         }), 502
+
 
 
 # =====================================

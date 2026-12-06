@@ -2481,3 +2481,84 @@ footer {
     font-size: 13px;
     margin: 8px 0;
 }
+
+
+/* ==========================================
+   MULTIPLE ROUTE SELECTION
+========================================== */
+
+.route-options {
+    margin: 20px 0;
+    padding: 20px;
+    background: #f7f9fc;
+    border-radius: 14px;
+}
+
+.route-options h3 {
+    margin-bottom: 6px;
+    color: #172033;
+}
+
+.route-options > p {
+    color: #64748b;
+    font-size: 14px;
+    margin-bottom: 16px;
+}
+
+.route-option-card {
+    width: 100%;
+    display: block;
+    text-align: left;
+    padding: 16px;
+    margin-bottom: 10px;
+    border: 2px solid #e2e8f0;
+    border-radius: 12px;
+    background: white;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.route-option-card:hover {
+    border-color: #49a8e8;
+}
+
+.route-option-card.selected-route {
+    border-color: #168b70;
+    background: #effaf6;
+}
+
+.route-option-details {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.route-option-details span {
+    color: #475569;
+    font-size: 14px;
+}
+
+.route-option-details strong {
+    color: #172033;
+    font-size: 16px;
+}
+
+.route-option-card.selected-route
+.route-option-details strong {
+    color: #168b70;
+}
+
+@media (max-width: 600px) {
+
+    .route-options {
+        padding: 14px;
+    }
+
+    .route-option-details {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+}
