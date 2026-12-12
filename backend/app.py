@@ -4,7 +4,7 @@ import requests
 import math
 from flask import Flask, jsonify, request
 from flask_cors import CORS
-
+from pathlib import Path
 app = Flask(__name__)
 CORS(app)
 
@@ -189,38 +189,52 @@ def get_db():
 # 3. INITIALIZE DATABASE
 # =====================================
 
+
 def init_db():
 
     connection = get_db()
 
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS locations (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            category TEXT NOT NULL,
-            description TEXT,
-            longitude REAL NOT NULL,
-            latitude REAL NOT NULL
-        )
-    """)
-
-    for location in LOCATIONS:
-
+    try:
         connection.execute("""
-            INSERT OR IGNORE INTO locations
-            (id, name, category, description, longitude, latitude)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            location["id"],
-            location["name"],
-            location["category"],
-            location["description"],
-            location["coordinates"][0],
-            location["coordinates"][1]
-        ))
+            CREATE TABLE IF NOT EXISTS locations (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                description TEXT,
+                longitude REAL NOT NULL,
+                latitude REAL NOT NULL
+            )
+        """)
 
-    connection.commit()
-    connection.close()
+        for location in LOCATIONS:
+
+            connection.execute("""
+                INSERT INTO locations
+                (id, name, category, description, longitude, latitude)
+                VALUES (?, ?, ?, ?, ?, ?)
+
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    category = excluded.category,
+                    description = excluded.description,
+                    longitude = excluded.longitude,
+                    latitude = excluded.latitude
+            """, (
+                location["id"],
+                location["name"],
+                location["category"],
+                location["description"],
+                location["coordinates"][0],
+                location["coordinates"][1]
+            ))
+
+        connection.commit()
+
+        print("Campus database synchronized successfully.")
+
+    finally:
+        connection.close()
+
 
 
 # =====================================
@@ -351,6 +365,165 @@ def search_locations():
 
 
 # =====================================
+# CAMPUS BUILDING FOOTPRINTS
+# =====================================
+
+@app.route("/api/buildings", methods=["GET"])
+def get_campus_buildings():
+    CACHE_FILE = Path(__file__).with_name(
+    "campus_buildings.geojson"
+)
+
+    # Serve locally cached building data first
+    if CACHE_FILE.exists():
+
+        try:
+            with open(CACHE_FILE, "r", encoding="utf-8") as file:
+                cached_data = json.load(file)
+
+            return jsonify(cached_data)
+
+        except (json.JSONDecodeError, OSError) as error:
+            app.logger.warning(
+            "Building cache could not be read: %s",
+            error
+        )
+
+    # RNSIT campus bounding box:
+    # south, west, north, east
+    query = """
+    [out:json][timeout:30];
+    way["building"](12.8990,77.5155,12.9035,77.5200);
+    out geom;
+    """
+
+    
+    # Try two Overpass servers, with automatic fallback
+    overpass_servers = [
+        "https://overpass.private.coffee/api/interpreter",
+        "https://ovp.dresel.systems/api-as/interpreter"
+    ]
+
+    osm_data = None
+    errors = []
+
+    for server in overpass_servers:
+
+        try:
+
+            response = requests.post(
+                server,
+                data={"data": query},
+                headers={
+                    "User-Agent": "RNSIT-Campus-Navigation/1.0"
+                },
+                timeout=(10, 60)
+            )
+
+            response.raise_for_status()
+
+            # Check that the server actually returned JSON
+            if not response.text.strip():
+                raise ValueError("Server returned an empty response.")
+
+            osm_data = response.json()
+
+            if not isinstance(osm_data, dict):
+                raise ValueError("Invalid Overpass JSON response.")
+
+            if "elements" not in osm_data:
+                raise ValueError("Overpass response has no elements field.")
+
+            app.logger.info(
+                "Building data retrieved from %s",
+                server
+            )
+
+            break
+
+        except (
+            requests.RequestException,
+            ValueError
+        ) as error:
+
+            errors.append(f"{server}: {error}")
+
+            app.logger.warning(
+                "Overpass server failed: %s",
+                errors[-1]
+            )
+
+    if osm_data is None:
+
+        return jsonify({
+            "error": "All Overpass servers failed.",
+            "details": errors
+        }), 502
+
+    features = []
+
+    for element in osm_data.get("elements", []):
+
+        geometry = element.get("geometry", [])
+
+        if len(geometry) < 4:
+            continue
+
+        coordinates = [
+            [point["lon"], point["lat"]]
+            for point in geometry
+        ]
+
+        if coordinates[0] != coordinates[-1]:
+            coordinates.append(coordinates[0])
+
+        tags = element.get("tags", {})
+
+        features.append({
+            "type": "Feature",
+            "id": f"osm-way-{element['id']}",
+
+            "properties": {
+                "osm_id": element["id"],
+                "name": tags.get("name", ""),
+                "building": tags.get("building", "yes"),
+                "amenity": tags.get("amenity", ""),
+                "source": "OpenStreetMap"
+            },
+
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [coordinates]
+            }
+        })
+
+    result = {
+    "type": "FeatureCollection",
+    "count": len(features),
+    "features": features,
+    "source": "© OpenStreetMap contributors"
+    }
+
+    # Save successful results locally
+    try:
+        with open(CACHE_FILE, "w", encoding="utf-8") as file:
+            json.dump(result, file)
+
+        app.logger.info(
+        "Saved %s building footprints locally.",
+        len(features)
+    )
+
+    except OSError as error:
+        app.logger.warning(
+        "Could not save building cache: %s",
+        error
+    )
+
+    return jsonify(result)
+
+
+# =====================================
 # 9. GET ALL CATEGORIES
 # =====================================
 
@@ -374,6 +547,74 @@ def get_categories():
     })
 
 
+def decode_valhalla_polyline(encoded, precision=6):
+    """Decode a Valhalla encoded polyline into [longitude, latitude]."""
+
+    coordinates = []
+    index = 0
+    latitude = 0
+    longitude = 0
+
+    while index < len(encoded):
+        values = []
+
+        for _ in range(2):
+            result = 0
+            shift = 0
+
+            while True:
+                byte = ord(encoded[index]) - 63
+                index += 1
+
+                result |= (byte & 0x1f) << shift
+                shift += 5
+
+                if byte < 0x20:
+                    break
+
+            delta = (
+                ~(result >> 1)
+                if result & 1
+                else result >> 1
+            )
+            values.append(delta)
+
+        latitude += values[0]
+        longitude += values[1]
+
+        factor = 10 ** precision
+
+        coordinates.append([
+            longitude / factor,
+            latitude / factor
+        ])
+
+    return coordinates
+
+
+def calculate_distance_m(lat1, lon1, lat2, lon2):
+    """Calculate distance between two GPS coordinates in metres."""
+
+    radius = 6371000
+
+    lat1 = math.radians(lat1)
+    lat2 = math.radians(lat2)
+
+    delta_lat = lat2 - lat1
+    delta_lon = math.radians(lon2 - lon1)
+
+    a = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2)
+        * math.sin(delta_lon / 2) ** 2
+    )
+
+    return radius * 2 * math.atan2(
+        math.sqrt(a),
+        math.sqrt(1 - a)
+    )
+
+
 # ==========================================
 # WALKING ROUTING - MAIN + ALTERNATIVE ROUTES
 # ==========================================
@@ -383,11 +624,13 @@ def request_walking_routes(start_lat, start_lon,
 
     payload = {
         "locations": [
-            {
-                "lat": start_lat,
-                "lon": start_lon,
-                "type": "break"
-            },
+    {
+        "lat": start_lat,
+        "lon": start_lon,
+        "type": "break",
+        "radius": 100,
+        "rank_candidates": True
+    },
             {
                 "lat": destination_lat,
                 "lon": destination_lon,
@@ -454,9 +697,36 @@ def request_walking_routes(start_lat, start_lon,
 
         routes = []
 
+        
         for index, trip in enumerate(all_trips):
 
             summary = trip.get("summary", {})
+
+            # Calculate the gap between actual GPS position
+            # and the first point of Valhalla's route geometry.
+            origin_gap_m = None
+
+            try:
+                shape = trip["legs"][0]["shape"]
+                route_coordinates = decode_valhalla_polyline(shape)
+
+                if route_coordinates:
+                    route_start_lon, route_start_lat = (
+                        route_coordinates[0]
+                    )
+
+                    origin_gap_m = round(
+                        calculate_distance_m(
+                            start_lat,
+                            start_lon,
+                            route_start_lat,
+                            route_start_lon
+                        ),
+                        1
+                    )
+
+            except (KeyError, IndexError, TypeError, ValueError):
+                origin_gap_m = None
 
             routes.append({
                 "id": f"route-{index + 1}",
@@ -467,15 +737,23 @@ def request_walking_routes(start_lat, start_lon,
                 ),
                 "distance_km": summary.get("length", 0),
                 "duration_seconds": summary.get("time", 0),
+                "origin_gap_m": origin_gap_m,
                 "trip": trip
             })
+
+        main_gap = routes[0]["origin_gap_m"]
 
         return {
             "trip": main_trip,
             "alternates": alternative_trips,
             "routes": routes,
-            "route_count": len(routes)
+            "route_count": len(routes),
+            "origin_gap_m": main_gap,
+            "origin_gap_warning": (
+                main_gap is not None and main_gap > 40
+            )
         }
+
 
     except requests.RequestException as error:
 

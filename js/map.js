@@ -10,10 +10,78 @@ import * as maplibregl from
 // ==========================================
 // 1. CAMPUS FACILITY DATA
 // ==========================================
+/* ==========================================
+   CAMPUS BUILDING FOOTPRINTS
+========================================== */
+
+let selectedBuildingPopup = null;
 
 const API_BASE = "http://127.0.0.1:5000/api";
 
 let facilities = [];
+let lastGPSCoordinates = null;
+let lastGPSHeading = 0;
+let activeCampusPopup = null;
+let activeCampusMarker = null;
+
+function setCampusMarkerSelected(marker, selected) {
+
+    if (!marker) return;
+
+    const color = selected ? "#FF2020" : "#91AFC5";
+
+    // Use MapLibre's own marker colour API
+    if (typeof marker.setColor === "function") {
+        marker.setColor(color);
+    }
+
+    // Fallback styling
+    const element = marker.getElement();
+
+    if (element) {
+        element.classList.toggle(
+            "campus-marker-selected",
+            selected
+        );
+
+        const svg = element.querySelector("svg");
+
+        if (svg) {
+            svg.style.color = color;
+
+            svg.querySelectorAll("path").forEach(path => {
+                path.style.fill = color;
+                path.setAttribute("fill", color);
+            });
+        }
+    }
+}
+
+function closeActiveCampusPopup() {
+
+    const previousPopup = activeCampusPopup;
+    const previousMarker = activeCampusMarker;
+
+    // Clear references before removing popup
+    activeCampusPopup = null;
+    activeCampusMarker = null;
+
+    if (previousPopup) {
+        previousPopup.remove();
+    }
+
+    if (previousMarker) {
+        setCampusMarkerSelected(previousMarker, false);
+    }
+
+    // Close any obsolete building popup
+    if (selectedBuildingPopup) {
+        const oldPopup = selectedBuildingPopup;
+        selectedBuildingPopup = null;
+        oldPopup.remove();
+    }
+}
+
 
 async function loadFacilities() {
     const response = await fetch(`${API_BASE}/locations`);
@@ -128,9 +196,9 @@ let lastRerouteTime = 0;
 
 let offRouteCount = 0;
 
-const OFF_ROUTE_DISTANCE = 40;
-const OFF_ROUTE_CONFIRMATIONS = 3;
-const REROUTE_COOLDOWN = 15000;
+const OFF_ROUTE_DISTANCE = 60;
+const OFF_ROUTE_CONFIRMATIONS = 4;
+const REROUTE_COOLDOWN = 30000;
 
 
 // ==========================================
@@ -153,6 +221,414 @@ function hideStatus() {
     }
 
 }
+
+
+/* ==========================================
+   SATELLITE MAP CONTROL
+========================================== */
+
+class SatelliteToggleControl {
+
+    onAdd(map) {
+        this.map = map;
+
+        this.container = document.createElement("div");
+        this.container.className = "maplibregl-ctrl maplibregl-ctrl-group";
+
+        this.button = document.createElement("button");
+        this.button.type = "button";
+        this.button.className = "satellite-toggle-button";
+        this.button.textContent = "Satellite";
+        this.button.title = "Switch to satellite view";
+        this.button.setAttribute("aria-label", "Switch to satellite view");
+
+        this.button.addEventListener("click", () => {
+
+            if (!this.map.getLayer("satellite-imagery")) {
+                return;
+            }
+
+            const visibility = this.map.getLayoutProperty(
+                "satellite-imagery",
+                "visibility"
+            );
+
+            const satelliteEnabled = visibility !== "visible";
+
+            this.map.setLayoutProperty(
+                "satellite-imagery",
+                "visibility",
+                satelliteEnabled ? "visible" : "none"
+            );
+
+            this.button.textContent =
+                satelliteEnabled ? "Dark Map" : "Satellite";
+
+            this.button.title =
+                satelliteEnabled
+                    ? "Switch to dark map"
+                    : "Switch to satellite view";
+
+            this.button.setAttribute(
+                "aria-label",
+                this.button.title
+            );
+
+        });
+
+        this.container.appendChild(this.button);
+
+        return this.container;
+    }
+
+    onRemove() {
+        this.container.remove();
+        this.map = undefined;
+    }
+}
+
+
+/* ==========================================
+   ADD SATELLITE IMAGERY LAYER
+========================================== */
+
+
+
+
+function addSatelliteLayer() {
+
+    // Create satellite source only once
+    if (!campusMap.getSource("satellite-imagery-source")) {
+
+        campusMap.addSource("satellite-imagery-source", {
+
+            type: "raster",
+
+            tiles: [
+                "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+            ],
+
+            tileSize: 256,
+            maxzoom: 19,
+
+            attribution:
+                "Imagery Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community"
+        });
+    }
+
+    // Create satellite layer only once
+    if (!campusMap.getLayer("satellite-imagery")) {
+
+        campusMap.addLayer({
+
+            id: "satellite-imagery",
+
+            type: "raster",
+
+            source: "satellite-imagery-source",
+
+            layout: {
+                visibility: "visible"
+            },
+
+            paint: {
+                "raster-opacity": 1
+            }
+        });
+
+    } else {
+
+        // Always start in satellite mode
+        campusMap.setLayoutProperty(
+            "satellite-imagery",
+            "visibility",
+            "visible"
+        );
+    }
+
+    // Keep satellite imagery enabled by default
+    const satelliteButton = document.querySelector(
+        ".satellite-toggle-button"
+    );
+
+    if (satelliteButton) {
+
+        satelliteButton.textContent = "Dark Map";
+        satelliteButton.title = "Switch to dark map";
+
+        satelliteButton.setAttribute(
+            "aria-label",
+            "Switch to dark map"
+        );
+    }
+
+    // Bring map labels above satellite imagery
+    const styleLayers = campusMap.getStyle().layers || [];
+
+    styleLayers
+        .filter(layer => layer.type === "symbol")
+        .forEach(layer => {
+
+            if (campusMap.getLayer(layer.id)) {
+                campusMap.moveLayer(layer.id);
+            }
+
+            if (
+                layer.layout &&
+                layer.layout["text-field"]
+            ) {
+
+                campusMap.setPaintProperty(
+                    layer.id,
+                    "text-color",
+                    "#FFFFFF"
+                );
+
+                campusMap.setPaintProperty(
+                    layer.id,
+                    "text-halo-color",
+                    "#263238"
+                );
+
+                campusMap.setPaintProperty(
+                    layer.id,
+                    "text-halo-width",
+                    1.5
+                );
+            }
+        });
+
+    console.log("Satellite imagery enabled by default.");
+}
+
+
+/* ==========================================
+   MATCH CAMPUS BUILDINGS TO FACILITIES
+========================================== */
+
+// Check whether a facility coordinate lies inside a polygon
+function pointInRing(point, ring) {
+
+    const [x, y] = point;
+    let inside = false;
+
+    for (
+        let i = 0, j = ring.length - 1;
+        i < ring.length;
+        j = i++
+    ) {
+
+        const xi = ring[i][0];
+        const yi = ring[i][1];
+
+        const xj = ring[j][0];
+        const yj = ring[j][1];
+
+        const intersects =
+            ((yi > y) !== (yj > y)) &&
+            (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+
+        if (intersects) {
+            inside = !inside;
+        }
+    }
+
+    return inside;
+}
+
+function pointInBuilding(point, geometry) {
+
+    if (!geometry || geometry.type !== "Polygon") {
+        return false;
+    }
+
+    const rings = geometry.coordinates;
+
+    if (!rings || !rings.length) {
+        return false;
+    }
+
+    // Must be inside the outer ring
+    if (!pointInRing(point, rings[0])) {
+        return false;
+    }
+
+    // Must not be inside an inner hole
+    for (let i = 1; i < rings.length; i++) {
+        if (pointInRing(point, rings[i])) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+function distanceToBuildingMeters(point, geometry) {
+
+    if (!geometry || geometry.type !== "Polygon") {
+        return Infinity;
+    }
+
+    // Already inside the building footprint
+    if (pointInBuilding(point, geometry)) {
+        return 0;
+    }
+
+    const [longitude, latitude] = point;
+
+    const metersPerDegreeX =
+        111320 * Math.cos(latitude * Math.PI / 180);
+
+    const metersPerDegreeY = 110540;
+
+    let minimumDistance = Infinity;
+
+    // Check distance to every edge of the outer ring
+    const ring = geometry.coordinates[0];
+
+    for (let i = 0; i < ring.length - 1; i++) {
+
+        const ax = (ring[i][0] - longitude) * metersPerDegreeX;
+        const ay = (ring[i][1] - latitude) * metersPerDegreeY;
+
+        const bx = (ring[i + 1][0] - longitude) * metersPerDegreeX;
+        const by = (ring[i + 1][1] - latitude) * metersPerDegreeY;
+
+        const dx = bx - ax;
+        const dy = by - ay;
+
+        const lengthSquared = dx * dx + dy * dy;
+
+        let t = 0;
+
+        if (lengthSquared > 0) {
+            t = Math.max(
+                0,
+                Math.min(1, -(ax * dx + ay * dy) / lengthSquared)
+            );
+        }
+
+        const closestX = ax + t * dx;
+        const closestY = ay + t * dy;
+
+        const distance = Math.sqrt(
+            closestX * closestX + closestY * closestY
+        );
+
+        minimumDistance = Math.min(
+            minimumDistance,
+            distance
+        );
+    }
+
+    return minimumDistance;
+}
+
+
+function shrinkBuildingFeature(feature, scale = 0.55) {
+
+    const geometry = feature.geometry;
+
+    if (!geometry ||
+        !["Polygon", "MultiPolygon"].includes(geometry.type)) {
+        return feature;
+    }
+
+    const coordinates = geometry.coordinates;
+
+    const allPoints = geometry.type === "Polygon"
+        ? coordinates.flat()
+        : coordinates.flat(2);
+
+    const longitudes = allPoints.map(point => point[0]);
+    const latitudes = allPoints.map(point => point[1]);
+
+    const centerLng =
+        (Math.min(...longitudes) + Math.max(...longitudes)) / 2;
+
+    const centerLat =
+        (Math.min(...latitudes) + Math.max(...latitudes)) / 2;
+
+    function scaleRing(ring) {
+        return ring.map(([lng, lat]) => [
+            centerLng + (lng - centerLng) * scale,
+            centerLat + (lat - centerLat) * scale
+        ]);
+    }
+
+    const smallerCoordinates = geometry.type === "Polygon"
+        ? coordinates.map(scaleRing)
+        : coordinates.map(polygon =>
+            polygon.map(scaleRing)
+        );
+
+    return {
+        ...feature,
+        geometry: {
+            ...geometry,
+            coordinates: smallerCoordinates
+        }
+    };
+}
+
+
+/* ==========================================
+   LOAD ONLY MATCHED CAMPUS BUILDINGS
+========================================== */
+
+function addCampusBuildings() {
+
+    if (!campusMap) return;
+
+    // Remove the old polygon click handler
+    if (campusMap._campusBuildingClickHandler) {
+
+        campusMap.off(
+            "click",
+            "campus-building-fill",
+            campusMap._campusBuildingClickHandler
+        );
+
+        campusMap._campusBuildingClickHandler = null;
+    }
+
+    // Remove building hover handlers' interaction layer
+    if (campusMap.getLayer("campus-building-labels")) {
+        campusMap.removeLayer("campus-building-labels");
+    }
+
+    if (campusMap.getLayer("campus-building-fill")) {
+        campusMap.removeLayer("campus-building-fill");
+    }
+
+    // Remove old selection layers if present
+    [
+        "selected-building-fill",
+        "selected-building-outline"
+    ].forEach(layerId => {
+
+        if (campusMap.getLayer(layerId)) {
+            campusMap.removeLayer(layerId);
+        }
+    });
+
+    // Remove building data sources
+    [
+        "selected-building",
+        "campus-buildings"
+    ].forEach(sourceId => {
+
+        if (campusMap.getSource(sourceId)) {
+            campusMap.removeSource(sourceId);
+        }
+    });
+
+    closeActiveCampusPopup();
+
+    console.log("Polygon interaction disabled. Pin navigation only.");
+}
+
 
 
 // ==========================================
@@ -199,6 +675,13 @@ function initializeMap() {
         "top-right"
     );
 
+
+    campusMap.addControl(
+        new SatelliteToggleControl(),
+        "top-right"
+    );
+
+
     campusMap.addControl(
         new maplibregl.ScaleControl({
             unit: "metric"
@@ -206,11 +689,16 @@ function initializeMap() {
         "bottom-left"
     );
 
+
     campusMap.on("load", function () {
 
         mapIsReady = true;
 
         hideStatus();
+
+        addSatelliteLayer();
+
+        addCampusBuildings();
 
         addAllMarkers();
 
@@ -221,6 +709,7 @@ function initializeMap() {
         console.log("RNSIT map loaded successfully.");
 
     });
+
 
     campusMap.on("error", function (event) {
 
@@ -253,14 +742,19 @@ function initializeMap() {
 // 5. ADD FACILITY MARKERS
 // ==========================================
 
-function addAllMarkers() {
 
+function addAllMarkers() {
     const locationGroups = new Map();
 
-    // Group facilities by their exact coordinates
+    // Group facilities only when their coordinates are identical.
     facilities.forEach(facility => {
-
-        if (!facility.coordinates) return;
+        if (
+            !Array.isArray(facility.coordinates) ||
+            facility.coordinates.length !== 2 ||
+            !facility.coordinates.every(Number.isFinite)
+        ) {
+            return;
+        }
 
         const key = facility.coordinates.join(",");
 
@@ -269,49 +763,97 @@ function addAllMarkers() {
         }
 
         locationGroups.get(key).push(facility);
-
     });
 
-    // Create one marker for each unique location
     locationGroups.forEach(group => {
-
         const popupContent = document.createElement("div");
         popupContent.className = "campus-popup";
 
+        // Popup header
+        const header = document.createElement("div");
+        header.className = "campus-popup-header";
+
         const heading = document.createElement("h3");
+        heading.className = "campus-popup-heading";
+        heading.textContent = group.length > 1
+            ? "Facilities at this location"
+            : group[0].name;
 
-        heading.textContent =
-            group.length > 1
-                ? "Departments at this location"
-                : group[0].name;
+        // Explicit close button
+        const closeButton = document.createElement("button");
+        closeButton.type = "button";
+        closeButton.className = "campus-popup-close";
+        closeButton.textContent = "×";
+        closeButton.setAttribute("aria-label", "Close popup");
+        closeButton.title = "Close";
 
-        popupContent.appendChild(heading);
+        header.append(heading, closeButton);
+        popupContent.appendChild(header);
+
+        const list = document.createElement("div");
+        list.className = "campus-popup-list";
 
         group.forEach(facility => {
-
-            const item = document.createElement("div");
+            const item = document.createElement("section");
             item.className = "campus-popup-item";
 
             const name = document.createElement("strong");
+            name.className = "campus-popup-name";
             name.textContent = facility.name;
 
             const category = document.createElement("p");
-            category.textContent = facility.category;
+            category.className = "campus-popup-category";
+            category.textContent = facility.category || "";
 
             const description = document.createElement("p");
-            description.textContent = facility.description;
+            description.className = "campus-popup-description";
+            description.textContent = facility.description || "";
 
-            item.appendChild(name);
-            item.appendChild(category);
-            item.appendChild(description);
+            const directionsButton = document.createElement("button");
+            directionsButton.type = "button";
+            directionsButton.className = "campus-directions-button";
+            directionsButton.textContent = "📍 Directions";
 
-            popupContent.appendChild(item);
+            directionsButton.addEventListener("click", async () => {
+                if (liveNavigationActive) {
+                    const switchRoute = window.confirm(
+                        `You are currently navigating. Switch to ${facility.name}?`
+                    );
 
+                    if (!switchRoute) return;
+
+                    stopLiveNavigation();
+                }
+
+                routeTo.value = facility.id;
+                closeActiveCampusPopup();
+
+                await startLiveNavigation();
+            });
+
+            item.append(
+                name,
+                category,
+                description,
+                directionsButton
+            );
+
+            list.appendChild(item);
         });
 
+        popupContent.appendChild(list);
+
         const popup = new maplibregl.Popup({
-            offset: 25
+            closeButton: false,
+            closeOnClick: false,
+            maxWidth: "none",
+            className: "campus-right-popup"
         }).setDOMContent(popupContent);
+
+        // Close button removes popup and resets pin colour.
+        closeButton.addEventListener("click", () => {
+            popup.remove();
+        });
 
         const marker = new maplibregl.Marker({
             color: "#91AFC5"
@@ -320,25 +862,34 @@ function addAllMarkers() {
             .setPopup(popup)
             .addTo(campusMap);
 
-        // Allow search to find the marker for each facility
         group.forEach(facility => {
             markers[facility.id] = marker;
         });
 
+        popup.on("open", () => {
+            if (activeCampusPopup && activeCampusPopup !== popup) {
+                closeActiveCampusPopup();
+            }
+
+            activeCampusPopup = popup;
+            activeCampusMarker = marker;
+
+            setCampusMarkerSelected(marker, true);
+        });
+
+        popup.on("close", () => {
+            if (activeCampusPopup === popup) {
+                activeCampusPopup = null;
+                activeCampusMarker = null;
+            }
+
+            setCampusMarkerSelected(marker, false);
+        });
     });
 
-    console.log(
-        "Total facilities:",
-        facilities.length
-    );
-
-    console.log(
-        "Unique marker locations:",
-        locationGroups.size
-    );
-
+    console.log("Total facilities:", facilities.length);
+    console.log("Unique marker locations:", locationGroups.size);
 }
-
 
 
 // ==========================================
@@ -1657,11 +2208,52 @@ function speakNavigationInstruction(message) {
    CREATE LIVE LOCATION MARKER
 ===================================== */
 
+
 function createUserLocationMarker() {
 
     const element = document.createElement("div");
-
     element.className = "live-location-marker";
+
+    // Outer blue circle — NEVER rotate this element
+    element.style.cssText = `
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        background: #1976F2;
+        border: 3px solid white;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.35);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    `;
+
+    // Inner arrow — only this element rotates
+    const arrow = document.createElement("div");
+    arrow.className = "live-location-arrow";
+
+    arrow.innerHTML = `
+        <svg width="25" height="25"
+             viewBox="0 0 24 24"
+             xmlns="http://www.w3.org/2000/svg">
+            <path
+                d="M12 2L19 21L12 17L5 21L12 2Z"
+                fill="white"
+            />
+        </svg>
+    `;
+
+    arrow.style.cssText = `
+        width: 25px;
+        height: 25px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transform: rotate(0deg);
+        transform-origin: center center;
+        transition: transform 0.2s ease;
+    `;
+
+    element.appendChild(arrow);
 
     userLocationMarker = new maplibregl.Marker({
         element: element,
@@ -1669,6 +2261,72 @@ function createUserLocationMarker() {
     })
         .setLngLat(currentRouteCoordinates[0])
         .addTo(campusMap);
+}
+
+
+function updateLiveArrowHeading(heading) {
+
+    if (!Number.isFinite(heading) || !userLocationMarker) {
+        return;
+    }
+
+    lastGPSHeading = (heading + 360) % 360;
+
+    const arrow = userLocationMarker
+        .getElement()
+        .querySelector(".live-location-arrow");
+
+    if (arrow) {
+        // Rotate ONLY the inner arrow
+        arrow.style.transform =
+            `rotate(${lastGPSHeading}deg)`;
+    }
+}
+
+
+// Compass heading from device orientation
+function handleDeviceOrientation(event) {
+
+    let heading = null;
+
+    // iPhone / Safari compass heading
+    if (Number.isFinite(event.webkitCompassHeading)) {
+        heading = event.webkitCompassHeading;
+    }
+
+    // Android browsers with absolute orientation
+    else if (
+        event.absolute &&
+        Number.isFinite(event.alpha)
+    ) {
+        heading = (360 - event.alpha) % 360;
+    }
+
+    if (heading !== null) {
+        updateLiveArrowHeading(heading);
+    }
+}
+
+// Register compass listeners once
+function enableDeviceCompass() {
+
+    if (window.compassListenerEnabled) {
+        return;
+    }
+
+    window.addEventListener(
+        "deviceorientationabsolute",
+        handleDeviceOrientation,
+        true
+    );
+
+    window.addEventListener(
+        "deviceorientation",
+        handleDeviceOrientation,
+        true
+    );
+
+    window.compassListenerEnabled = true;
 }
 
 
@@ -1693,23 +2351,82 @@ function handleLivePosition(position) {
 
     const accuracy = position.coords.accuracy;
 
-    // Ignore very inaccurate GPS readings
+    // Always show the current GPS position.
+    if (!userLocationMarker) {
+        createUserLocationMarker(userCoordinates);
+    } else {
+        userLocationMarker.setLngLat(userCoordinates);
+    }
+
+    // Ignore inaccurate readings only for route calculations.
     if (accuracy > 35) {
         return;
     }
 
-    // Update current location marker
-    if (userLocationMarker) {
-
-        userLocationMarker.setLngLat(
-            userCoordinates
-        );
-
+    // Update live location marker
+    if (!userLocationMarker) {
+        createUserLocationMarker(userCoordinates);
     } else {
-
-        createUserLocationMarker();
-
+        userLocationMarker.setLngLat(userCoordinates);
     }
+
+    // Use GPS heading when available.
+    // If unavailable, estimate direction from consecutive GPS positions.
+    let heading = position.coords.heading;
+
+    if (
+        heading === null ||
+        heading === undefined ||
+        !Number.isFinite(heading)
+    ) {
+        if (lastGPSCoordinates) {
+            const [lon1, lat1] = lastGPSCoordinates;
+            const [lon2, lat2] = userCoordinates;
+
+            const toRad = value => value * Math.PI / 180;
+            const toDeg = value => value * 180 / Math.PI;
+
+            const dLon = toRad(lon2 - lon1);
+
+            const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+            const x =
+                Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+                Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) *
+                Math.cos(dLon);
+
+            const movementDistance = getDistanceMeters(
+                lastGPSCoordinates,
+                userCoordinates
+            );
+
+            if (movementDistance > 2) {
+                heading = (toDeg(Math.atan2(y, x)) + 360) % 360;
+            }
+        }
+    }
+
+    if (Number.isFinite(heading)) {
+        lastGPSHeading = heading;
+    }
+
+    const arrow = userLocationMarker
+        .getElement()
+        .querySelector(".live-location-arrow");
+
+    if (arrow) {
+        arrow.style.transform = `rotate(${lastGPSHeading}deg)`;
+    }
+
+    lastGPSCoordinates = userCoordinates;
+
+
+    // Keep the map centred on the user's live GPS position
+    campusMap.easeTo({
+        center: userCoordinates,
+        zoom: Math.max(campusMap.getZoom(), 18),
+        duration: 500
+    });
+
 
     // Find nearest point on current route
     const nearest = findNearestRoutePoint(
@@ -1720,7 +2437,12 @@ function handleLivePosition(position) {
     // OFF-ROUTE DETECTION
     // =================================
 
-    if (nearest.distance > OFF_ROUTE_DISTANCE) {
+    const allowedDistance = Math.max(
+        OFF_ROUTE_DISTANCE,
+        accuracy * 2
+    );
+
+    if (nearest.distance > allowedDistance) {
 
         offRouteCount++;
 
@@ -1736,9 +2458,7 @@ function handleLivePosition(position) {
             }
 
             recalculateGPSRoute(position);
-
             return;
-
         }
 
     } else {
@@ -1813,46 +2533,71 @@ function handleLivePosition(position) {
 
     }
 
+
     // =================================
     // ARRIVAL DETECTION
     // =================================
 
-    const destination =
-        currentRouteCoordinates[
-        currentRouteCoordinates.length - 1
-        ];
+    const destinationCoordinates =
+        currentRouteDestination?.coordinates;
 
-    if (!destination) {
-        return;
-    }
-
-    const distanceToDestination =
-        getDistanceMeters(
+    if (
+        Array.isArray(destinationCoordinates) &&
+        destinationCoordinates.length === 2
+    ) {
+        const distanceToDestination = getDistanceMeters(
             userCoordinates,
-            destination
+            destinationCoordinates
         );
 
-    if (distanceToDestination <= 15) {
+        if (distanceToDestination <= 15) {
 
-        stopLiveNavigation();
+            // Stop GPS tracking and voice navigation.
+            stopLiveNavigation();
 
-        const navStatus = document.getElementById(
-            "live-navigation-status"
-        );
+            // Update navigation status.
+            const navStatus = document.getElementById(
+                "live-navigation-status"
+            );
 
-        if (navStatus) {
-            navStatus.textContent =
-                "You have arrived at your destination.";
+            if (navStatus) {
+                navStatus.textContent =
+                    "You have arrived at your destination.";
+            }
+
+            // Replace the actual directions container.
+            const directionsContainer =
+                document.getElementById("turn-by-turn");
+
+            if (directionsContainer) {
+                directionsContainer.innerHTML = `
+                    <div class="arrival-complete-message">
+                        <div class="arrival-icon">✓</div>
+                        <h3>You've reached your destination!</h3>
+                        <p>Your campus journey is complete.</p>
+                    </div>
+                `;
+            }
+
+            // Hide the directions disclaimer if present.
+            const directionsNote = document.querySelector(
+                "#directionsPanel .directions-note"
+            );
+
+            if (directionsNote) {
+                directionsNote.style.display = "none";
+            }
+
+            // Announce arrival.
+            speakNavigationInstruction(
+                "You have arrived at your destination."
+            );
+
+            console.log("Destination reached.");
+            return;
         }
-
-        speakNavigationInstruction(
-            "You have arrived at your destination."
-        );
-
     }
-
 }
-
 
 
 /* =====================================
@@ -1860,51 +2605,91 @@ function handleLivePosition(position) {
 ===================================== */
 
 
+
 function handleLivePositionError(error) {
-
     console.error("GPS error:", error);
-
-    liveNavigationActive = false;
-
-    if (gpsWatchId !== null) {
-
-        navigator.geolocation.clearWatch(
-            gpsWatchId
-        );
-
-        gpsWatchId = null;
-
-    }
 
     const navStatus = document.getElementById(
         "live-navigation-status"
     );
 
-    if (!navStatus) {
-        return;
-    }
+    if (!navStatus) return;
 
     if (error.code === 1) {
+        // Permission denied: navigation cannot continue.
+        liveNavigationActive = false;
+
+        if (gpsWatchId !== null) {
+            navigator.geolocation.clearWatch(gpsWatchId);
+            gpsWatchId = null;
+        }
 
         navStatus.textContent =
-            "Location permission denied. " +
-            "Normal directions are still available.";
+            "Location permission denied. Normal directions are still available.";
 
     } else if (error.code === 2) {
-
+        // Temporary position unavailable: keep GPS watch active.
         navStatus.textContent =
-            "Your location is unavailable. " +
-            "You can continue using normal directions.";
+            "GPS signal temporarily unavailable. Waiting for location updates...";
+
+    } else if (error.code === 3) {
+        // Timeout: allow the watch to try again.
+        navStatus.textContent =
+            "GPS update timed out. Waiting for another location update...";
 
     } else {
-
         navStatus.textContent =
-            "GPS timed out. Please try again.";
-
+            "GPS error. Waiting for another location update.";
     }
-
 }
 
+
+function updateOriginGapWarning(gap, warning) {
+
+    const existing = document.getElementById(
+        "origin-gap-warning"
+    );
+
+    if (existing) existing.remove();
+
+    if (!warning || gap == null) return;
+
+    const panel = document.getElementById("directionsPanel");
+    const directions = document.getElementById("turn-by-turn");
+
+    if (!panel) return;
+
+    const notice = document.createElement("div");
+    notice.id = "origin-gap-warning";
+
+    notice.style.cssText = `
+        background: #fff4df;
+        border: 1px solid #e8b75c;
+        border-left: 4px solid #d99520;
+        color: #704b0b;
+        padding: 14px 16px;
+        margin: 14px 0;
+        border-radius: 9px;
+        line-height: 1.5;
+    `;
+
+    notice.innerHTML = `
+        <strong>⚠ Walking path connection warning</strong>
+        <p style="margin:6px 0 0">
+            Your current location is approximately
+            <strong>${Number(gap).toFixed(0)} metres</strong>
+            from the mapped walking route.
+            Follow an accessible path towards the mapped road
+            before continuing.
+        </p>
+    `;
+
+    if (directions) {
+        panel.insertBefore(notice, directions);
+    } else {
+        panel.appendChild(notice);
+    }
+}
 
 
 /* =====================================
@@ -1912,11 +2697,10 @@ function handleLivePositionError(error) {
 ===================================== */
 
 
+
 async function startLiveNavigation() {
 
-    if (liveNavigationActive) {
-        return;
-    }
+    if (liveNavigationActive) return;
 
     if (!navigator.geolocation) {
         alert("Geolocation is not supported by this browser.");
@@ -1944,8 +2728,7 @@ async function startLiveNavigation() {
     );
 
     if (navStatus) {
-        navStatus.textContent =
-            "Getting your GPS location...";
+        navStatus.textContent = "Getting your GPS location...";
     }
 
     navigator.geolocation.getCurrentPosition(
@@ -1962,132 +2745,127 @@ async function startLiveNavigation() {
                         "Calculating GPS-based walking route...";
                 }
 
-                // Request a new route from the actual GPS location
                 const response = await fetch(
-                    "http://127.0.0.1:5000/api/routes/gps",
+                    `${API_BASE}/routes/gps`,
                     {
                         method: "POST",
-
                         headers: {
                             "Content-Type": "application/json"
                         },
-
                         body: JSON.stringify({
-                            latitude: latitude,
-                            longitude: longitude,
+                            latitude,
+                            longitude,
                             to_id: destinationId
                         })
                     }
                 );
 
-                const trip = await response.json();
+                const data = await response.json();
 
                 if (!response.ok) {
                     throw new Error(
-                        trip.error || "GPS route calculation failed."
+                        data.error || "GPS route calculation failed."
                     );
                 }
 
-                if (
-                    trip.trip.status !== 0 ||
-                    !trip.trip.legs ||
-                    !trip.trip.legs.length
-                ) {
-                    throw new Error(
-                        "No walking route found from your location."
-                    );
-                }
+                // Use the actual route list returned by Flask.
+                // Fallback supports responses containing only trip.
+                const gpsRoutes = Array.isArray(data.routes)
+                    ? data.routes
+                    : data.trip
+                        ? [{
+                            id: "gps-route-1",
+                            label: "Recommended",
+                            distance_km: data.trip.summary?.length,
+                            duration_seconds: data.trip.summary?.time,
+                            trip: data.trip
+                        }]
+                        : [];
 
-                const leg = trip.trip.legs[0];
-
-                // Decode Valhalla's GPS-origin route
-                const routeCoordinates = decodePolyline6(
-                    leg.shape
+                availableRoutes = gpsRoutes.filter(route =>
+                    route.trip &&
+                    route.trip.status === 0 &&
+                    route.trip.legs &&
+                    route.trip.legs.length > 0 &&
+                    route.trip.legs[0].shape
                 );
 
-                if (!routeCoordinates.length) {
+                if (availableRoutes.length === 0) {
                     throw new Error(
-                        "Unable to decode GPS route."
+                        "No valid walking route found from your location."
                     );
                 }
 
-                // Save the new route
-                currentRouteCoordinates = routeCoordinates;
-
-                currentRouteLeg = leg;
-
-                currentRouteManeuvers = leg.maneuvers || [];
-
-                announcedManeuvers.clear();
-
-                offRouteCount = 0;
-
-                // Update the route on the MapLibre map
-                const routeSource = campusMap.getSource(
-                    "campus-route"
-                );
-
-                if (routeSource) {
-
-                    routeSource.setData({
-                        type: "Feature",
-
-                        properties: {},
-
-                        geometry: {
-                            type: "LineString",
-                            coordinates: routeCoordinates
-                        }
-                    });
-
-                }
-
-                // Create a temporary starting location
+                // Save the actual GPS starting point.
                 const gpsStart = {
                     id: "gps-start",
                     name: "Your current location",
-                    coordinates: [
-                        longitude,
-                        latitude
-                    ]
+                    coordinates: [longitude, latitude]
                 };
 
-                // Update the directions panel
-                renderRouteDirections(
-                    leg,
-                    trip.trip,
-                    gpsStart,
-                    destination,
-                    routeCoordinates
+                currentRouteStart = gpsStart;
+                currentRouteDestination = destination;
+
+                // Reset route selection and navigation state.
+                selectedRouteIndex = 0;
+                lastGPSCoordinates = null;
+                lastGPSHeading = 0;
+                announcedManeuvers.clear();
+                offRouteCount = 0;
+                currentManeuverIndex = -1;
+
+                // IMPORTANT:
+                // Refresh the complete route panel and summary.
+                directionsPanel.hidden = false;
+
+                renderRouteOptions();
+
+                // This updates:
+                // - Map route
+                // - Distance
+                // - ETA
+                // - Route step count
+                // - Starting point and destination
+                // - Turn-by-turn directions
+                // - Route status
+                drawSelectedRoute(availableRoutes[0]);
+                updateOriginGapWarning(
+                    data.origin_gap_m,
+                    data.origin_gap_warning
                 );
 
-                // GPS route is ready; now begin live navigation
+                // Remove the green route-start marker.
+                // The blue GPS marker will represent the user.
+                if (routeStartMarker) {
+                    routeStartMarker.remove();
+                    routeStartMarker = null;
+                }
+
+                // Start live navigation.
                 liveNavigationActive = true;
+                enableDeviceCompass();
 
                 if (navStatus) {
                     navStatus.textContent =
-                        "GPS navigation started.";
+                        "GPS navigation started. Follow the updated route.";
                 }
 
-                // Update GPS controls
-                const enableGPSButton = document.querySelector(
+                // Update navigation buttons.
+                document.querySelectorAll(
                     ".start-live-navigation"
-                );
+                ).forEach(button => {
+                    button.style.display = "none";
+                });
 
-                const startGPSButton = document.querySelector(
-                    ".start-live-navigation"
-                );
-
-                const stopGPSButton = document.querySelector(
+                const stopButton = document.querySelector(
                     ".stop-live-navigation"
                 );
 
-                if (stopGPSButton) {
-                    stopGPSButton.style.display =
-                        "inline-block";
+                if (stopButton) {
+                    stopButton.style.display = "inline-block";
                 }
 
-                // Begin continuous GPS tracking
+                // Begin continuous GPS tracking.
                 gpsWatchId = navigator.geolocation.watchPosition(
                     handleLivePosition,
                     handleLivePositionError,
@@ -2098,33 +2876,30 @@ async function startLiveNavigation() {
                     }
                 );
 
-                // Process the initial GPS position immediately
+                // Immediately process the first GPS position.
                 handleLivePosition(position);
+
+                console.log("GPS routes loaded:", availableRoutes);
+                console.log("GPS starting point:", gpsStart);
+                console.log("GPS destination:", destination);
 
             } catch (error) {
 
-                console.error(
-                    "GPS navigation error:",
-                    error
-                );
+                console.error("GPS navigation error:", error);
 
                 liveNavigationActive = false;
 
                 if (navStatus) {
-                    navStatus.textContent =
-                        error.message;
+                    navStatus.textContent = error.message;
                 }
 
                 alert(error.message);
-
             }
 
         },
 
         function (error) {
-
             handleLivePositionError(error);
-
         },
 
         {
@@ -2132,11 +2907,8 @@ async function startLiveNavigation() {
             maximumAge: 2000,
             timeout: 15000
         }
-
     );
-
 }
-
 
 
 /* =====================================
@@ -2178,6 +2950,27 @@ function stopLiveNavigation() {
             "Live navigation stopped.";
     }
 
+    // Restore GPS controls after navigation stops
+    const startButtons = document.querySelectorAll(
+        ".start-live-navigation"
+    );
+
+    if (startButtons.length > 0) {
+        startButtons[0].style.display = "inline-block";
+    }
+
+    if (startButtons.length > 1) {
+        startButtons[1].style.display = "none";
+    }
+
+    const stopButton = document.querySelector(
+        ".stop-live-navigation"
+    );
+
+    if (stopButton) {
+        stopButton.style.display = "none";
+    }
+
 }
 
 
@@ -2185,13 +2978,14 @@ function stopLiveNavigation() {
    AUTOMATIC GPS REROUTING
 ===================================== */
 
+
 async function recalculateGPSRoute(position) {
 
     if (!liveNavigationActive || rerouteInProgress) {
         return;
     }
 
-    // Prevent repeated API requests
+    // Prevent repeated API requests.
     const now = Date.now();
 
     if (now - lastRerouteTime < REROUTE_COOLDOWN) {
@@ -2222,17 +3016,15 @@ async function recalculateGPSRoute(position) {
     try {
 
         const response = await fetch(
-            "/api/routes/gps",
+            `${API_BASE}/routes/gps`,
             {
                 method: "POST",
-
                 headers: {
                     "Content-Type": "application/json"
                 },
-
                 body: JSON.stringify({
-                    latitude: latitude,
-                    longitude: longitude,
+                    latitude,
+                    longitude,
                     to_id: destinationId
                 })
             }
@@ -2246,104 +3038,79 @@ async function recalculateGPSRoute(position) {
             );
         }
 
-        if (
-            !result.trip ||
-            result.trip.status !== 0 ||
-            !result.trip.legs ||
-            !result.trip.legs.length
-        ) {
-            throw new Error("No alternative route found.");
+        // Read all routes returned by the backend.
+        // Support the single-trip response as a fallback.
+        const newRoutes = Array.isArray(result.routes)
+            ? result.routes
+            : result.trip
+                ? [{
+                    id: "gps-reroute-1",
+                    label: "Recommended",
+                    distance_km: result.trip.summary?.length,
+                    duration_seconds: result.trip.summary?.time,
+                    trip: result.trip
+                }]
+                : [];
+
+        availableRoutes = newRoutes
+            .filter(route =>
+                route.trip &&
+                route.trip.status === 0 &&
+                route.trip.legs &&
+                route.trip.legs.length > 0 &&
+                route.trip.legs[0].shape
+            )
+            .map((route, index) => ({
+                ...route,
+                id: route.id || `gps-reroute-${index + 1}`,
+                label: route.label ||
+                    (index === 0
+                        ? "Recommended"
+                        : `Alternative ${index}`)
+            }));
+
+        if (availableRoutes.length === 0) {
+            throw new Error("No valid alternative route found.");
         }
 
-        const newTrip = result.trip;
-        const newLeg = newTrip.legs[0];
-
-        const newCoordinates = decodePolyline6(
-            newLeg.shape
-        );
-
-        if (!newCoordinates || newCoordinates.length < 2) {
-            throw new Error("Invalid route geometry.");
-        }
-
-        // Save the new route
-        currentRouteCoordinates = newCoordinates;
-        currentRouteLeg = newLeg;
-        currentRouteManeuvers = newLeg.maneuvers || [];
-
-        // Reset tracking for the new route
-        announcedManeuvers.clear();
-        offRouteCount = 0;
-        currentManeuverIndex = -1;
-
-        // Update map route
-        const routeSource = campusMap.getSource(
-            "campus-route"
-        );
-
-        if (routeSource) {
-
-            routeSource.setData({
-                type: "Feature",
-
-                properties: {},
-
-                geometry: {
-                    type: "LineString",
-                    coordinates: newCoordinates
-                }
-            });
-
-        }
-
-        // Refresh directions
         const destination = facilities.find(
             facility => facility.id === destinationId
         );
 
-        if (destination) {
-
-            const gpsStart = {
-                id: "gps-start",
-                name: "Your current location",
-                coordinates: [
-                    longitude,
-                    latitude
-                ]
-            };
-
-            renderRouteDirections(
-                newLeg,
-                newTrip,
-                gpsStart,
-                destination,
-                newCoordinates
-            );
-
-            // Keep GPS navigation controls in active state
-            const gpsButtons = document.querySelectorAll(
-                ".live-navigation-controls button"
-            );
-
-            gpsButtons.forEach(button => {
-
-                if (button.textContent.includes("Enable GPS")) {
-                    button.style.display = "none";
-                }
-
-                if (button.textContent.includes("Start GPS Navigation")) {
-                    button.style.display = "none";
-                }
-
-                if (button.textContent.includes("Stop Navigation")) {
-                    button.style.display = "inline-block";
-                }
-
-            });
-
+        if (!destination) {
+            throw new Error("Destination not found.");
         }
 
-        // Update live GPS marker
+        // Save the new GPS starting point and destination.
+        const gpsStart = {
+            id: "gps-start",
+            name: "Your current location",
+            coordinates: [longitude, latitude]
+        };
+
+        currentRouteStart = gpsStart;
+        currentRouteDestination = destination;
+
+        // Select the recommended route.
+        selectedRouteIndex = 0;
+
+        // Reset navigation tracking for the new route.
+        announcedManeuvers.clear();
+        offRouteCount = 0;
+        currentManeuverIndex = -1;
+
+        // Refresh route choices.
+        directionsPanel.hidden = false;
+        renderRouteOptions();
+
+        // Redraw map, directions, distance, ETA and route steps.
+        drawSelectedRoute(availableRoutes[0]);
+        updateOriginGapWarning(
+            result.origin_gap_m,
+            result.origin_gap_warning
+        );
+
+        // Keep the live GPS marker at the latest position.
         if (userLocationMarker) {
             userLocationMarker.setLngLat([
                 longitude,
@@ -2351,10 +3118,28 @@ async function recalculateGPSRoute(position) {
             ]);
         }
 
+        // Keep navigation buttons in the active state.
+        document.querySelectorAll(
+            ".start-live-navigation"
+        ).forEach(button => {
+            button.style.display = "none";
+        });
+
+        const stopButton = document.querySelector(
+            ".stop-live-navigation"
+        );
+
+        if (stopButton) {
+            stopButton.style.display = "inline-block";
+        }
+
         if (navStatus) {
             navStatus.textContent =
-                "New route calculated. Continue walking.";
+                "Route updated. Continue walking.";
         }
+
+        console.log("GPS route updated successfully.");
+        console.log("New route alternatives:", availableRoutes);
 
         speakNavigationInstruction(
             "Route updated. Continue along the new directions."
@@ -2366,8 +3151,7 @@ async function recalculateGPSRoute(position) {
 
         if (navStatus) {
             navStatus.textContent =
-                "Unable to recalculate route. " +
-                "Please follow the existing directions.";
+                "Unable to recalculate route. Please follow the existing directions.";
         }
 
     } finally {
